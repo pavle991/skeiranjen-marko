@@ -170,6 +170,11 @@ h2{font-size:13px;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-
 .lq{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:10px 14px;border-top:1px solid var(--line)}
 .lq:first-child{border-top:0}
 .lq input{width:72px;height:42px;text-align:center;border:1px solid var(--line);border-radius:8px;font:600 17px var(--mono);background:var(--surface)}
+.lbl-tools{display:grid;gap:8px;padding:4px 14px 12px}
+.lbl-tools form{flex-wrap:wrap}
+.lbl-tools label{font-weight:600}
+.lbl-tools .field{width:76px;text-align:center}
+.lbl-tools form .btn{margin-left:auto}
 .startgrid{display:grid;gap:3px;margin-top:10px;width:100%;max-width:300px}
 .startgrid button{border:0;padding:0;height:11px;border-radius:2px;background:var(--surface-2);outline:1px solid var(--line)}
 .startgrid button.used{background:var(--line);outline-color:var(--line)}
@@ -318,6 +323,16 @@ h2{font-size:13px;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-
     <div class="note info" id="lblFor" hidden style="margin:0"></div>
     <div class="card">
       <div class="row pad" style="padding-bottom:6px"><h2 class="grow">Za štampu</h2><button class="btn ghost" id="lblClear" type="button" style="height:34px;padding:0 10px;font-size:14px">Očisti</button></div>
+      <div class="lbl-tools" id="lblTools" hidden>
+        <button class="btn" id="lblDouble" type="button">Dupliraj sve (×2)</button>
+        <form class="row" id="lblMoreForm" autocomplete="off">
+          <label for="lblMore">Dodaj još</label>
+          <input class="field mono" id="lblMore" type="number" inputmode="numeric" min="1" max="500" value="2">
+          <span class="muted">od svake</span>
+          <button class="btn primary" type="submit">Dodaj</button>
+        </form>
+        <button class="btn ghost" id="lblReset" type="button" hidden>Vrati početne količine</button>
+      </div>
       <div id="lblQueue"></div>
     </div>
 
@@ -1346,8 +1361,8 @@ document.addEventListener('keydown',e=>{
 });
 
 /* ---------- Nalepnice ---------- */
-function addLabel(sku,n){const q=S.labelQueue.find(x=>x.sku===sku); if(q)q.count+=n; else S.labelQueue.push({sku,count:n}); save(); if(tab==='nalepnice')renderLabels();}
-function labelsFromReceipt(rec){S.labelQueue=rec.items.filter(i=>BY_SKU.has(i.sku)).map(i=>({sku:i.sku,count:i.qty}));S.labelFor={id:rec.id,no:rec.no||rec.id,receipts:rec.receipts?rec.receipts.map(x=>x.id):undefined};save();switchTab('nalepnice');toast('ok','Nalepnice pripremljene',rec.total+' nalepnica iz prijema');}
+function addLabel(sku,n){const q=S.labelQueue.find(x=>x.sku===sku); if(q){if(q.base==null)q.base=q.count;q.count+=n;q.base+=n;} else S.labelQueue.push({sku,count:n,base:n}); save(); if(tab==='nalepnice')renderLabels();}
+function labelsFromReceipt(rec){S.labelQueue=rec.items.filter(i=>BY_SKU.has(i.sku)).map(i=>({sku:i.sku,count:i.qty,base:i.qty}));S.labelFor={id:rec.id,no:rec.no||rec.id,receipts:rec.receipts?rec.receipts.map(x=>x.id):undefined};save();switchTab('nalepnice');toast('ok','Nalepnice pripremljene',rec.total+' nalepnica iz prijema');}
 function geom(){
   const s=S.set, cols=Math.max(1,s.cols|0), rows=Math.max(1,s.rows|0);
   const ml=s.ml*10, mt=s.mt*10, mr=s.mr*10, mb=s.mb*10;
@@ -1384,12 +1399,25 @@ function sheetHtml(sh){
       '<div class="t" style="font-size:'+L.font.toFixed(2)+'mm">'+esc(p.name)+'</div></div>';
   }).join('')+'</div>';
 }
+// Rezervne nalepnice: base = početna količina (iz prijema ili dodata ručno), count = koliko se štampa
+function bulkLabels(fn,title){
+  if(!S.labelQueue.length)return;
+  S.labelQueue.forEach(x=>{if(x.base==null)x.base=x.count;x.count=fn(x);});
+  save();renderLabels();toast('ok',title,'Ukupno za štampu: '+labelList().length+' nalepnica');
+}
+$('#lblDouble').onclick=()=>bulkLabels(x=>x.count*2,'Duplirano');
+$('#lblReset').onclick=()=>bulkLabels(x=>x.base,'Vraćene početne količine');
+$('#lblMoreForm').addEventListener('submit',e=>{e.preventDefault();
+  const n=Math.floor(+$('#lblMore').value||0); if(!(n>0)){$('#lblMore').focus();return;}
+  $('#lblMore').blur(); bulkLabels(x=>x.count+n,'Dodato još '+n+' od svake');});
 function renderLabels(){
+  $('#lblTools').hidden=!S.labelQueue.length;
+  $('#lblReset').hidden=!S.labelQueue.some(x=>x.base!=null&&x.count!==x.base);
   const q=$('#lblQueue'), g=geom();
   const lf=$('#lblFor'); lf.hidden=!S.labelFor; if(S.labelFor)lf.innerHTML=S.labelFor.receipts?'Nalepnice za <b>'+esc(S.labelFor.no)+'</b> ('+S.labelFor.receipts.length+' prijema). Kad pošaljete na štampu, svi prijemi iz paketa se označavaju kao odštampani.':'Nalepnice za prijem <b>#'+esc(S.labelFor.no)+'</b>. Kad pošaljete na štampu, prijem se označava kao odštampan.';
   if(!S.labelQueue.length){q.innerHTML='<div class="empty" style="padding:18px"><p>Lista za štampu je prazna. Skenirajte ili pretražite artikal, ili otvorite prijem iz istorije.</p></div>';}
   else q.innerHTML=S.labelQueue.map((x,i)=>{const p=BY_SKU.get(x.sku)||{name:x.sku};
-    return '<div class="lq"><div style="min-width:0"><div class="iname">'+esc(p.name)+'</div><div class="isku mono">'+esc(x.sku)+'</div></div>'+
+    return '<div class="lq"><div style="min-width:0"><div class="iname">'+esc(p.name)+'</div><div class="isku mono">'+esc(x.sku)+'</div>'+(x.base!=null&&x.count>x.base?'<div class="muted">početno '+x.base+' + rezerva '+(x.count-x.base)+'</div>':'')+'</div>'+
       '<input type="number" inputmode="numeric" min="0" value="'+x.count+'" data-i="'+i+'" aria-label="Broj nalepnica">'+
       '<button class="del" data-rm="'+i+'" aria-label="Ukloni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>';}).join('');
   const total=labelList().length, sheets=sheetsOf();

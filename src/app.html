@@ -213,6 +213,13 @@ h2{font-size:13px;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-
 /* receipts */
 .rec{display:grid;grid-template-columns:1fr auto;gap:4px 12px;padding:13px 14px;border-top:1px solid var(--line);background:none;border-left:0;border-right:0;border-bottom:0;text-align:left;width:100%}
 .rec:first-child{border-top:0}
+.recrow{display:flex;align-items:stretch;border-top:1px solid var(--line)}
+.recrow:first-child{border-top:0}
+#histList .recrow:first-child{border-radius:var(--radius) var(--radius) 0 0}
+.recrow.on{background:var(--accent-soft)}
+.recrow .rec{border-top:0;padding-left:2px;flex:1;min-width:0}
+.pick{display:grid;place-items:center;width:50px;flex:none;cursor:pointer}
+.pick input{width:24px;height:24px;margin:0;accent-color:var(--accent);cursor:pointer}
 .rec .t1{font-weight:700}
 .rec .t2{font-size:13px;color:var(--ink-3)}
 .rec .qtyb{font:700 18px var(--mono);align-self:center;grid-row:1/3;grid-column:2}
@@ -383,6 +390,7 @@ h2{font-size:13px;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-
       <div class="suggest" id="recSuggest"></div>
     </div>
     <div class="card" id="recResults" hidden></div>
+    <p class="muted" style="margin:0">Označite više prijema kvadratićem levo, pa odštampajte nalepnice za sve odjednom.</p>
     <div class="card" id="recListCard"><div id="histList"></div></div>
   </div>
 </div>
@@ -421,6 +429,14 @@ h2{font-size:13px;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-
   </div>
 </div>
 </main>
+
+<div class="bottom" id="pickBar" hidden>
+  <div class="bottom-in" style="padding-right:0">
+    <button class="btn primary" id="pickPrint" type="button" style="padding:0 16px">Štampaj izabrane</button>
+    <div class="totals" style="flex:1"><b id="pickN" style="font:700 16px var(--sans);white-space:nowrap"></b> <span id="pickInfo" style="display:block"></span></div>
+    <button class="btn ghost" id="pickClear" type="button" style="padding:0 12px">Poništi</button>
+  </div>
+</div>
 
 <div class="bottom" id="bottomBar">
   <div class="bottom-in">
@@ -733,17 +749,18 @@ const Meta={
     this.all=S.meta||{}; return this.all;
   },
   get(id){return this.all[id]||S.meta[id]||{};},
-  async set(id,patch){
-    S.meta[id]=Object.assign({},S.meta[id]||{},patch); this.all[id]=Object.assign({},this.all[id]||{},patch); save();
-    if(isLive()){try{await apiFetch('/api/meta',{method:'POST',body:{id,patch}});}catch(e){}}
+  set(id,patch){return this.setMany([id],patch);},
+  async setMany(ids,patch){
+    ids.forEach(id=>{S.meta[id]=Object.assign({},S.meta[id]||{},patch); this.all[id]=Object.assign({},this.all[id]||{},patch);}); save();
+    if(isLive()){try{await apiFetch('/api/meta',{method:'POST',body:{ids,patch}});}catch(e){}}
   }
 };
 function markPrinted(){
   if(!S.labelFor)return;
   const stamp={printedAt:new Date().toISOString(),printedBy:S.worker};
-  Meta.set(S.labelFor.id,stamp);
-  (S.labelFor.receipts||[]).forEach(id=>Meta.set(id,stamp)); // paket: označi i sve njegove prijeme
-  toast('ok',(S.labelFor.receipts?'':'Prijem #')+S.labelFor.no+' označen kao odštampan');
+  // paket ili više izabranih prijema: označi sve odjednom, jednim zahtevom
+  Meta.setMany([S.labelFor.id].concat(S.labelFor.receipts||[]).filter(Boolean),stamp);
+  toast('ok',S.labelFor.receipts&&!S.labelFor.id?'Označeno kao odštampano: '+plPrijem(S.labelFor.receipts.length):(S.labelFor.receipts?'':'Prijem #')+S.labelFor.no+' označen kao odštampan');
 }
 
 /* ---------- Pokretanje ---------- */
@@ -858,7 +875,7 @@ function switchTab(t){
   document.querySelectorAll('.tab').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===t)));
   document.querySelectorAll('.view').forEach(v=>v.hidden=v.dataset.view!==t);
   const scanTab=(t==='prijem'||t==='nalepnice');
-  $('#scanner').hidden=!scanTab; $('#bottomBar').hidden=(t!=='prijem');
+  $('#scanner').hidden=!scanTab; $('#bottomBar').hidden=(t!=='prijem'); syncPicks();
   if(!scanTab&&cam.running)stopCamera();
   $('#scanHint').textContent=t==='nalepnice'?'Skenirajte artikal za štampu nalepnica':'Postavite bar kod preko crvene linije';
   if(t==='nalepnice')renderLabels(); if(t==='istorija'){renderReceipts();refreshReceipts();} if(t==='podesavanja')renderSettings();
@@ -968,7 +985,10 @@ document.addEventListener('keydown',e=>{
 
 /* ---------- Nalepnice ---------- */
 function addLabel(sku,n){const q=S.labelQueue.find(x=>x.sku===sku); if(q){if(q.base==null)q.base=q.count;q.count+=n;q.base+=n;} else S.labelQueue.push({sku,count:n,base:n}); save(); if(tab==='nalepnice')renderLabels();}
-function labelsFromReceipt(rec){S.labelQueue=rec.items.filter(i=>BY_SKU.has(i.sku)).map(i=>({sku:i.sku,count:i.qty,base:i.qty}));S.labelFor={id:rec.id,no:rec.no||rec.id,receipts:rec.receipts?rec.receipts.map(x=>x.id):undefined};save();switchTab('nalepnice');toast('ok','Nalepnice pripremljene',rec.total+' nalepnica iz prijema');}
+function labelsFromReceipt(rec){S.labelQueue=rec.items.filter(i=>BY_SKU.has(i.sku)).map(i=>({sku:i.sku,count:i.qty,base:i.qty}));S.labelFor={id:rec.id,no:rec.no||rec.id,receipts:rec.receipts?rec.receipts.map(x=>x.id):undefined};save();switchTab('nalepnice');
+  const miss=rec.items.filter(i=>!BY_SKU.has(i.sku)), n=labelList().length;
+  if(miss.length)toast('warn','Neki artikli nisu u katalogu','Bez nalepnice: '+miss.map(i=>i.name).slice(0,3).join(', ')+(miss.length>3?' i još '+(miss.length-3):''));
+  else toast('ok','Nalepnice pripremljene',n+' nalepnica'+(rec.receipts?' iz '+rec.receipts.length+' prijema':' iz prijema'));}
 function geom(){
   const s=S.set, cols=Math.max(1,s.cols|0), rows=Math.max(1,s.rows|0);
   const ml=s.ml*10, mt=s.mt*10, mr=s.mr*10, mb=s.mb*10;
@@ -1020,7 +1040,7 @@ function renderLabels(){
   $('#lblTools').hidden=!S.labelQueue.length;
   $('#lblReset').hidden=!S.labelQueue.some(x=>x.base!=null&&x.count!==x.base);
   const q=$('#lblQueue'), g=geom();
-  const lf=$('#lblFor'); lf.hidden=!S.labelFor; if(S.labelFor)lf.innerHTML=S.labelFor.receipts?'Nalepnice za <b>'+esc(S.labelFor.no)+'</b> ('+S.labelFor.receipts.length+' prijema). Kad pošaljete na štampu, svi prijemi iz paketa se označavaju kao odštampani.':'Nalepnice za prijem <b>#'+esc(S.labelFor.no)+'</b>. Kad pošaljete na štampu, prijem se označava kao odštampan.';
+  const lf=$('#lblFor'); lf.hidden=!S.labelFor; if(S.labelFor)lf.innerHTML=S.labelFor.receipts?'Nalepnice za <b>'+esc(S.labelFor.no)+'</b> ('+S.labelFor.receipts.length+' prijema). Kad pošaljete na štampu, svi ovi prijemi se označavaju kao odštampani.':'Nalepnice za prijem <b>#'+esc(S.labelFor.no)+'</b>. Kad pošaljete na štampu, prijem se označava kao odštampan.';
   if(!S.labelQueue.length){q.innerHTML='<div class="empty" style="padding:18px"><p>Lista za štampu je prazna. Skenirajte ili pretražite artikal, ili otvorite prijem iz istorije.</p></div>';}
   else q.innerHTML=S.labelQueue.map((x,i)=>{const p=BY_SKU.get(x.sku)||{name:x.sku};
     return '<div class="lq"><div style="min-width:0"><div class="iname">'+esc(p.name)+'</div><div class="isku mono">'+esc(x.sku)+'</div>'+(x.base!=null&&x.count>x.base?'<div class="muted">početno '+x.base+' + rezerva '+(x.count-x.base)+'</div>':'')+'</div>'+
@@ -1097,6 +1117,31 @@ $('#printBtn').onclick=()=>{
   setTimeout(()=>{window.print();markPrinted();},50);
 };
 
+/* ---------- Izbor više prijema za štampu ---------- */
+const PICK=new Set();
+function plPrijem(n){const d=n%10,h=n%100;return n+' '+(d===1&&h!==11?'prijem':'prijema');}
+function pickRow(r){return '<div class="recrow'+(PICK.has(String(r.id))?' on':'')+'"><label class="pick"><input type="checkbox" data-pick="'+esc(r.id)+'"'+(PICK.has(String(r.id))?' checked':'')+' aria-label="Izaberi prijem #'+esc(r.no)+'"></label>';}
+function pickedRecs(){return [...PICK].map(findRecord).filter(r=>r&&r.items&&r.items.length);}
+function syncPicks(){
+  document.querySelectorAll('[data-pick]').forEach(c=>{const on=PICK.has(c.dataset.pick);c.checked=on;c.closest('.recrow').classList.toggle('on',on);});
+  const recs=pickedRecs(), printed=recs.filter(r=>Meta.get(r.id).printedAt).length;
+  $('#pickBar').hidden=!(tab==='istorija'&&recs.length);
+  $('#pickN').textContent=plPrijem(recs.length);
+  $('#pickInfo').textContent=recs.reduce((a,r)=>a+r.items.reduce((x,i)=>x+i.qty,0),0)+' nalepnica'+(printed?' · već štampano: '+printed:'');
+}
+document.addEventListener('change',e=>{const id=e.target.dataset&&e.target.dataset.pick; if(!id)return;
+  if(e.target.checked)PICK.add(id);else PICK.delete(id); syncPicks();});
+$('#pickClear').onclick=()=>{PICK.clear();syncPicks();};
+$('#pickPrint').onclick=()=>{
+  const recs=pickedRecs(); if(!recs.length)return;
+  PICK.clear();
+  if(recs.length===1){labelsFromReceipt(recs[0]);return;}
+  const agg=new Map(); // ista varijanta iz više prijema = jedan red sa zbirom
+  recs.forEach(r=>r.items.forEach(i=>{const c=agg.get(i.sku);if(c)c.qty+=i.qty;else agg.set(i.sku,{sku:i.sku,name:i.name,qty:i.qty});}));
+  const items=[...agg.values()];
+  labelsFromReceipt({id:null,no:recs.map(r=>'#'+r.no).join(', '),items,total:items.reduce((a,b)=>a+b.qty,0),receipts:recs.map(r=>({id:String(r.id)}))});
+};
+
 /* ---------- Prijemi ---------- */
 let RECS=[], recAt=null, recErr='';
 function fmtDT(v){if(!v)return '';const d=new Date(v);if(isNaN(d))return String(v);return d.toLocaleDateString('sr-RS',{day:'numeric',month:'numeric'})+' '+d.toLocaleTimeString('sr-RS',{hour:'2-digit',minute:'2-digit'});}
@@ -1120,10 +1165,11 @@ function renderReceipts(){
     ? (recErr?'Greška: '+recErr:(recAt?'Iz Slanje Paketa · osveženo '+fmtDT(recAt):'Učitavam iz Slanje Paketa…'))
     : 'Demo: prijemi sačuvani na ovom telefonu';
   if(!list.length){h.innerHTML='<div class="empty"><p>Još nema prijema. Skenirajte robu i potvrdite prijem.</p></div>';return;}
-  h.innerHTML=list.map(r=>'<button class="rec" type="button" data-rec="'+esc(r.id)+'">'+
+  h.innerHTML=list.map(r=>pickRow(r)+'<button class="rec" type="button" data-rec="'+esc(r.id)+'">'+
     '<span class="t1">Prijem #'+esc(r.no)+'</span><span class="qtyb">'+(r.total||'')+(r.total?' kom':'')+'</span>'+
     '<span class="t2">Kreirano '+esc(fmtDT(r.date))+(r.worker?' · '+esc(r.worker):'')+(r.items.length?' · '+r.items.length+' art.':'')+'</span>'+
-    '<span class="chips">'+recChips(r)+'</span></button>').join('');
+    '<span class="chips">'+recChips(r)+'</span></button></div>').join('');
+  syncPicks();
 }
 async function refreshReceipts(){
   if(Live.mode!=='live'){renderReceipts();return;}
@@ -1299,11 +1345,12 @@ async function searchReceipts(products,label){
     hits.map(r=>{
       const st=STAT[r.status]||[r.status,'neutral'];
       const q=r.lines.map(l=>(r.lines.length>1||products.length>1?esc(splitName(l.name).size||l.name)+': ':'')+l.qty+(l.counted!=null?' → '+l.counted:'')).join(' · ');
-      return '<button class="rec" type="button" data-rec="'+esc(r.id)+'"><span class="t1">Prijem #'+esc(r.no)+'</span><span class="qtyb">'+r.lines.reduce((a,l)=>a+l.qty,0)+' kom</span>'+
+      return pickRow(r)+'<button class="rec" type="button" data-rec="'+esc(r.id)+'"><span class="t1">Prijem #'+esc(r.no)+'</span><span class="qtyb">'+r.lines.reduce((a,l)=>a+l.qty,0)+' kom</span>'+
         '<span class="t2">'+esc(fmtDT(r.date))+(r.worker?' · '+esc(r.worker):'')+'</span>'+
         '<span class="chips"><span class="chip '+st[1]+'">'+esc(st[0])+(r.status==='COUNTED'&&r.verified?' '+esc(fmtDT(r.verified)):r.status==='ARRIVED'&&r.arrived?' '+esc(fmtDT(r.arrived)):'')+'</span>'+
-        '<span class="chip neutral">najavljeno'+(r.lines.some(l=>l.counted!=null)?' → izbrojano':'')+': '+q+'</span></span></button>';
+        '<span class="chip neutral">najavljeno'+(r.lines.some(l=>l.counted!=null)?' → izbrojano':'')+': '+q+'</span></span></button></div>';
     }).join('');
+  syncPicks();
   $('#recListCard').hidden=true;
 }
 function clearRecSearch(){$('#recSearch').value='';$('#recSuggest').innerHTML='';$('#recResults').hidden=true;$('#recSearchClear').hidden=true;$('#recListCard').hidden=false;}
